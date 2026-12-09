@@ -160,6 +160,23 @@ export default defineComponent({
       focused: false,
       validateMessage: '',
     });
+    let validationId = 0;
+    let pendingValidation:
+      | {
+          value: unknown;
+          rules: FieldRule[];
+          promise: Promise<FieldValidateError | void>;
+          consumed: boolean;
+        }
+      | undefined;
+    let lastValidation:
+      | {
+          value: unknown;
+          rules: FieldRule[];
+          error?: FieldValidateError;
+          consumed: boolean;
+        }
+      | undefined;
 
     const inputRef = ref<HTMLInputElement>();
     const clearIconRef = ref<ComponentInstance>();
@@ -207,46 +224,62 @@ export default defineComponent({
       return required;
     });
 
-    const runRules = (rules: FieldRule[]) =>
-      rules.reduce(
+    const runRules = (
+      rules: FieldRule[],
+      result: { status: FieldValidationStatus; message: string },
+    ) => {
+      const value = formValue.value;
+
+      return rules.reduce(
         (promise, rule) =>
           promise.then(() => {
-            if (state.status === 'failed') {
+            if (result.status === 'failed') {
               return;
             }
 
-            let { value } = formValue;
+            let ruleValue = value;
 
             if (rule.formatter) {
-              value = rule.formatter(value, rule);
+              ruleValue = rule.formatter(ruleValue, rule);
             }
 
-            if (!runSyncRule(value, rule)) {
-              state.status = 'failed';
-              state.validateMessage = getRuleMessage(value, rule);
+            if (!runSyncRule(ruleValue, rule)) {
+              result.status = 'failed';
+              result.message = getRuleMessage(ruleValue, rule);
               return;
             }
 
             if (rule.validator) {
-              if (isEmptyValue(value) && rule.validateEmpty === false) {
+              if (isEmptyValue(ruleValue) && rule.validateEmpty === false) {
                 return;
               }
 
-              return runRuleValidator(value, rule).then((result) => {
-                if (result && typeof result === 'string') {
-                  state.status = 'failed';
-                  state.validateMessage = result;
-                } else if (result === false) {
-                  state.status = 'failed';
-                  state.validateMessage = getRuleMessage(value, rule);
-                }
-              });
+              return runRuleValidator(ruleValue, rule).then(
+                (validatorResult) => {
+                  if (validatorResult && typeof validatorResult === 'string') {
+                    result.status = 'failed';
+                    result.message = validatorResult;
+                  } else if (validatorResult === false) {
+                    result.status = 'failed';
+                    result.message = getRuleMessage(ruleValue, rule);
+                  }
+                },
+              );
             }
           }),
         Promise.resolve(),
       );
+    };
 
     const resetValidation = () => {
+      validationId++;
+      pendingValidation = undefined;
+      lastValidation = undefined;
+      state.status = 'unvalidated';
+      state.validateMessage = '';
+    };
+
+    const clearValidation = () => {
       state.status = 'unvalidated';
       state.validateMessage = '';
     };
@@ -257,28 +290,112 @@ export default defineComponent({
         message: state.validateMessage,
       });
 
-    const validate = (rules = props.rules) =>
-      new Promise<FieldValidateError | void>((resolve) => {
-        resetValidation();
-        if (rules) {
-          emit('startValidate');
-          runRules(rules).then(() => {
-            if (state.status === 'failed') {
-              resolve({
-                name: props.name,
-                message: state.validateMessage,
-              });
-              endValidate();
-            } else {
-              state.status = 'passed';
-              resolve();
-              endValidate();
-            }
-          });
-        } else {
-          resolve();
+    const isSameRules = (left: FieldRule[], right: FieldRule[]) =>
+      left.length === right.length &&
+      left.every((rule, index) => rule === right[index]);
+
+    const validate = (rules = props.rules, consumeCache = false) => {
+      const value = formValue.value;
+
+      if (
+        rules &&
+        lastValidation &&
+        lastValidation.value === value &&
+        isSameRules(lastValidation.rules, rules)
+      ) {
+        if (consumeCache && !lastValidation.consumed) {
+          lastValidation.consumed = true;
+
+          if (lastValidation.error) {
+            state.status = 'failed';
+            state.validateMessage = lastValidation.error.message;
+          } else {
+            state.status = 'passed';
+            state.validateMessage = '';
+          }
+
+          return Promise.resolve(lastValidation.error);
         }
+      }
+
+      if (
+        rules &&
+        pendingValidation &&
+        pendingValidation.value === value &&
+        isSameRules(pendingValidation.rules, rules)
+      ) {
+        if (!consumeCache || !pendingValidation.consumed) {
+          if (consumeCache) {
+            pendingValidation.consumed = true;
+          }
+          return pendingValidation.promise;
+        }
+      }
+
+      resetValidation();
+      const id = validationId;
+
+      if (!rules) {
+        return Promise.resolve();
+      }
+
+      let resolveValidation: (error?: FieldValidateError) => void;
+      const validationPromise = new Promise<FieldValidateError | void>(
+        (resolve) => {
+          resolveValidation = resolve;
+        },
+      );
+
+      pendingValidation = {
+        value,
+        rules,
+        promise: validationPromise,
+        consumed: consumeCache,
+      };
+
+      emit('startValidate');
+      const result = {
+        status: 'unvalidated' as FieldValidationStatus,
+        message: '',
+      };
+
+      runRules(rules, result).then(() => {
+        const isLatest = id === validationId;
+        const error =
+          result.status === 'failed'
+            ? { name: props.name, message: result.message }
+            : undefined;
+
+        if (isLatest) {
+          if (result.status === 'failed') {
+            state.status = 'failed';
+            state.validateMessage = result.message;
+            endValidate();
+          } else {
+            state.status = 'passed';
+            state.validateMessage = '';
+            endValidate();
+          }
+
+          lastValidation = {
+            value,
+            rules,
+            error,
+            consumed: pendingValidation?.consumed ?? consumeCache,
+          };
+        }
+
+        if (pendingValidation?.promise === validationPromise) {
+          pendingValidation = undefined;
+        }
+
+        resolveValidation(error);
       });
+
+      return validationPromise;
+    };
+
+    const validateForSubmit = () => validate(props.rules, true);
 
     const validateWithTrigger = (trigger: FieldValidateTrigger) => {
       if (form && props.rules) {
@@ -665,8 +782,10 @@ export default defineComponent({
       blur,
       focus,
       validate,
+      validateForSubmit,
       formValue,
       resetValidation,
+      clearValidation,
       getValidationStatus,
       adjustTextareaSize,
     });

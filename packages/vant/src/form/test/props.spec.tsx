@@ -173,7 +173,7 @@ test('should support async validator in rules prop', async () => {
   });
 });
 
-test('should validate first field when using validate-first prop', async () => {
+test('should validate all fields when using validate-first prop', async () => {
   const onSubmit = rs.fn();
   const onFailed = rs.fn();
 
@@ -196,9 +196,12 @@ test('should validate first field when using validate-first prop', async () => {
 
   await submitForm(wrapper);
 
-  expect(wrapper.html()).toMatchSnapshot();
+  expect(wrapper.findAll('.van-field__error-message')).toHaveLength(2);
   expect(onFailed).toHaveBeenCalledWith({
-    errors: [{ message: 'A failed', name: 'A' }],
+    errors: [
+      { message: 'A failed', name: 'A' },
+      { message: 'B failed', name: 'B' },
+    ],
     values: { A: '', B: '' },
   });
 

@@ -66,38 +66,15 @@ export default defineComponent({
       return children;
     };
 
-    const validateSeq = (names?: string[]) =>
-      new Promise<void>((resolve, reject) => {
-        const errors: FieldValidateError[] = [];
-        const fields = getFieldsByNames(names);
-
-        fields
-          .reduce(
-            (promise, field) =>
-              promise.then(() => {
-                if (!errors.length) {
-                  return field.validate().then((error?: FieldValidateError) => {
-                    if (error) {
-                      errors.push(error);
-                    }
-                  });
-                }
-              }),
-            Promise.resolve(),
-          )
-          .then(() => {
-            if (errors.length) {
-              reject(errors);
-            } else {
-              resolve();
-            }
-          });
-      });
-
     const validateAll = (names?: string[]) =>
       new Promise<void>((resolve, reject) => {
         const fields = getFieldsByNames(names);
-        Promise.all(fields.map((item) => item.validate())).then((errors) => {
+        fields.forEach((field) => field.clearValidation?.());
+        Promise.all(
+          fields.map((item) =>
+            item.validateForSubmit ? item.validateForSubmit() : item.validate(),
+          ),
+        ).then((errors) => {
           errors = errors.filter(Boolean);
 
           if (errors.length) {
@@ -130,7 +107,7 @@ export default defineComponent({
       if (typeof name === 'string') {
         return validateField(name);
       }
-      return props.validateFirst ? validateSeq(name) : validateAll(name);
+      return validateAll(name);
     };
 
     const resetValidation = (name?: string | string[]) => {

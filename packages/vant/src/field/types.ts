@@ -95,7 +95,11 @@ export type FieldExpose = {
   validate: (
     rules?: FieldRule[] | undefined,
   ) => Promise<void | FieldValidateError>;
+  /** @private */
+  validateForSubmit: () => Promise<void | FieldValidateError>;
   resetValidation: () => void;
+  /** @private */
+  clearValidation: () => void;
   getValidationStatus: () => FieldValidationStatus;
   /** @private */
   formValue: ComputedRef<unknown>;
